@@ -127,7 +127,7 @@ try:
                             'apiKey': 'offline-fixture'},
                 'models': {
                     'responses': {'name': 'Responses fixture',
-                                  'provider': {'npm': '@opencode/ai/providers/openai-compatible/responses'}},
+                                  'provider': {'npm': '@opencode/ai/providers/openai'}},
                     'chat': {'name': 'Chat fixture'},
                 },
             }},
@@ -170,6 +170,10 @@ try:
             hosted = [part for m in messages for part in m.get('content', [])
                       if part.get('type') == 'tool' and part.get('name') == 'web_search'
                       and part.get('executed') is True]
+            result['hosted_history_shapes'] = [
+                {'type': part.get('type'), 'name': part.get('name'),
+                 'executed': part.get('executed'), 'status': part.get('state', {}).get('status')}
+                for message in messages for part in message.get('content', [])]
             assert hosted, 'The history did not preserve a real provider-executed tool result'
             phase = 'chat'
             api('POST', f'/api/session/{session}/model', {'model': {'providerID': 'fixture', 'id': 'chat'}})
