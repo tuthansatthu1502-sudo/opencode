@@ -1,0 +1,100 @@
+name: build-fork-linux-x64
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CI: "true"
+    steps:
+      - name: Check out v2.4.3 plus the hosted-tool fix
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Set up Bun and install locked dependencies
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+      - name: Prove the official v2.4.3 source still fails hosted-tool replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          cp packages/ai/src/protocols/openai-chat.ts "$RUNNER_TEMP/patched-openai-chat.ts"
+          trap 'cp "$RUNNER_TEMP/patched-openai-chat.ts" packages/ai/src/protocols/openai-chat.ts' EXIT
+          git show 4e517ca4987fd57daffef1b47dd16c31c165b114:packages/ai/src/protocols/openai-chat.ts > packages/ai/src/protocols/openai-chat.ts
+          set +e
+          (cd packages/ai && bun test test/provider/openai-chat.test.ts --timeout 30000 --test-name-pattern hosted) > evidence/official-regression.log 2>&1
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "Official source unexpectedly passes; reassess whether a patched build is necessary."
+            exit 1
+          fi
+          grep -F "OpenAI Chat assistant messages only support" evidence/official-regression.log
+          cp "$RUNNER_TEMP/patched-openai-chat.ts" packages/ai/src/protocols/openai-chat.ts
+          trap - EXIT
+      - name: Run Chat protocol regression tests
+        working-directory: packages/ai
+        run: bun test test/provider/openai-chat.test.ts --timeout 30000
+      - name: Run session replay and compaction tests
+        working-directory: packages/core
+        run: bun run script/test.ts test/session-runner-chat-replay.test.ts test/session-compaction.test.ts test/session-compaction-transport.test.ts
+      - name: Run canonical lint and type checks
+        run: bun run check
+      - name: Check affected packages using the CI TypeScript compiler
+        run: |
+          bun run --cwd packages/ai typecheck:tsc
+          bun run --cwd packages/core typecheck:tsc
+      - name: Fetch bundled model catalog
+        run: bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json
+      - name: Build Linux x64
+        working-directory: packages/cli
+        run: bun run build
+        env:
+          BUN_COMPILE_RELEASE: bun-v1.4.4
+          OPENCODE_TARGET: linux-x64
+          OPENCODE_CHANNEL: latest
+          OPENCODE_VERSION: 2.4.3-pr66377
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+      - name: Verify the bundled catalog
+        run: bun packages/cli/script/catalog-smoke.ts packages/cli/dist/cli-linux-x64/bin/opencode
+        env:
+          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+      - name: Verify built binary Chat replay and default compact end to end
+        run: python3 scripts/fork/chat-compact-smoke.py packages/cli/dist/cli-linux-x64/bin/opencode evidence/binary-smoke.json
+      - name: Package verified binary and source manifest
+        run: |
+          mkdir -p artifact
+          cp packages/cli/dist/cli-linux-x64/bin/opencode artifact/opencode
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, subprocess
+          binary = Path('artifact/opencode')
+          manifest = {'version': '2.4.3-pr66377', 'baseTag': 'v2.4.3',
+                      'baseCommit': '4e517ca4987fd57daffef1b47dd16c31c165b114',
+                      'fixPullRequest': 66377, 'fixHead': 'bee32f3607ea77d205fcba370ba6bd2f10956afc',
+                      'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+                      'runId': os.environ['GITHUB_RUN_ID'],
+                      'sha256': hashlib.file_digest(binary.open('rb'), 'sha256').hexdigest()}
+          Path('artifact/opencode-build.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          PY
+          cp evidence/binary-smoke.json artifact/
+          cd artifact
+          sha256sum opencode opencode-build.json binary-smoke.json > SHA256SUMS.txt
+      - name: Upload verified build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: opencode-linux-x64-2.4.3-pr66377
+          path: artifact
+      - name: Upload diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: opencode-2.4.3-evidence
+          path: evidence
