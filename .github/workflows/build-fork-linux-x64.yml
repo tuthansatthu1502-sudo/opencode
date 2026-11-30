@@ -14,7 +14,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 1
       - name: Set up Bun and install locked dependencies
         uses: ./.github/actions/setup-bun
         with:
@@ -24,6 +24,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence
+          git fetch --no-tags --depth=1 origin 4e517ca4987fd57daffef1b47dd16c31c165b114
           cp packages/ai/src/protocols/openai-chat.ts "$RUNNER_TEMP/patched-openai-chat.ts"
           trap 'cp "$RUNNER_TEMP/patched-openai-chat.ts" packages/ai/src/protocols/openai-chat.ts' EXIT
           git show 4e517ca4987fd57daffef1b47dd16c31c165b114:packages/ai/src/protocols/openai-chat.ts > packages/ai/src/protocols/openai-chat.ts
