@@ -98,7 +98,10 @@ def api(method, path, body=None, timeout=45):
     request = Request(base + path, data=raw, method=method,
                       headers={'Authorization': authorization, 'Content-Type': 'application/json'})
     with urlopen(request, timeout=timeout) as response:
-        data = json.load(response)
+        raw = response.read()
+        if not raw:
+            return None
+        data = json.loads(raw)
         return data.get('data', data) if isinstance(data, dict) else data
 
 
