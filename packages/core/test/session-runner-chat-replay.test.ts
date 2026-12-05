@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { ai, Auth, LanguageModel } from "@opencode/ai/effect"
+import { ai, LanguageModel } from "@opencode/ai/effect"
+import { Auth } from "@opencode/ai/internal"
 import { OpenAIChat } from "@opencode/ai/internal/protocols"
 import { compileRequest } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -75,9 +76,7 @@ test.each([model.providerID, Provider.ID.make("other-provider")])(
       provider: target.providerID,
       api: OpenAIChat.api.with({ baseURL: "https://chat.test/v1", auth: Auth.bearer("test") }),
     })
-    const prepared = await Effect.runPromise(
-      compileRequest(ai.request({ model: chat, messages })),
-    )
+    const prepared = await Effect.runPromise(compileRequest(ai.request({ model: chat, messages })))
 
     expect(JSON.stringify(prepared.body)).not.toContain("native-provider-state")
     expect(prepared.body).toMatchObject({
