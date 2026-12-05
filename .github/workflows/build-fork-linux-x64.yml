@@ -10,7 +10,7 @@ jobs:
     env:
       CI: "true"
     steps:
-      - name: Check out v2.4.3 plus the hosted-tool fix
+      - name: Check out v2.4.5 plus the hosted-tool fix
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
@@ -19,15 +19,15 @@ jobs:
         uses: ./.github/actions/setup-bun
         with:
           bun-version: 1.4.4
-      - name: Prove the official v2.4.3 source still fails hosted-tool replay
+      - name: Prove the official v2.4.5 source still fails hosted-tool replay
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p evidence
-          git fetch --no-tags --depth=1 origin 4e517ca4987fd57daffef1b47dd16c31c165b114
+          git fetch --no-tags --depth=1 https://github.com/anomalyco/opencode.git 891bb1ba27226896e237752663fa4d9e5067ed1d
           cp packages/ai/src/protocols/openai-chat.ts "$RUNNER_TEMP/patched-openai-chat.ts"
           trap 'cp "$RUNNER_TEMP/patched-openai-chat.ts" packages/ai/src/protocols/openai-chat.ts' EXIT
-          git show 4e517ca4987fd57daffef1b47dd16c31c165b114:packages/ai/src/protocols/openai-chat.ts > packages/ai/src/protocols/openai-chat.ts
+          git show 891bb1ba27226896e237752663fa4d9e5067ed1d:packages/ai/src/protocols/openai-chat.ts > packages/ai/src/protocols/openai-chat.ts
           set +e
           (cd packages/ai && bun test test/provider/openai-chat.test.ts --timeout 30000 --test-name-pattern hosted) > evidence/official-regression.log 2>&1
           status=$?
@@ -42,6 +42,30 @@ jobs:
       - name: Run Chat protocol regression tests
         working-directory: packages/ai
         run: bun test test/provider/openai-chat.test.ts --timeout 30000
+      - name: Verify the official release binary reproduces the hosted-tool error
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, subprocess, tarfile
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']) / 'official-2.4.5'
+          root.mkdir()
+          subprocess.run(['gh', 'release', 'download', 'v2.4.5', '--repo', 'anomalyco/opencode',
+                          '--pattern', 'opencode-linux-x64.tar.gz', '--dir', str(root)], check=True)
+          archive = root / 'opencode-linux-x64.tar.gz'
+          expected = '51a439e5522d4dd05c2ac8e97cf3cfddeffdc3d4116f644acb901741d940fdff'
+          assert hashlib.file_digest(archive.open('rb'), 'sha256').hexdigest() == expected
+          with tarfile.open(archive) as source:
+              source.extractall(root, filter='data')
+          binary = next(path for path in root.rglob('opencode') if path.is_file())
+          report = Path('evidence/official-binary-smoke.json')
+          result = subprocess.run(['python3', 'scripts/fork/chat-compact-smoke.py', str(binary), str(report)])
+          data = json.loads(report.read_text())
+          assert result.returncode != 0 and data['status'] == 'failed', data
+          assert 'OpenAI Chat assistant messages only support' in data['error'], data
+          print('Confirmed: official v2.4.5 still fails hosted-tool Chat replay.')
+          PY
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Run session replay and compaction tests
         working-directory: packages/core
         run: bun run script/test.ts test/session-runner-chat-replay.test.ts test/session-compaction.test.ts test/session-compaction-transport.test.ts
@@ -60,7 +84,7 @@ jobs:
           BUN_COMPILE_RELEASE: bun-v1.4.4
           OPENCODE_TARGET: linux-x64
           OPENCODE_CHANNEL: latest
-          OPENCODE_VERSION: 2.4.3-pr66377
+          OPENCODE_VERSION: 2.4.5-pr66377
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
       - name: Verify the bundled catalog
@@ -77,8 +101,8 @@ jobs:
           from pathlib import Path
           import hashlib, json, os, subprocess
           binary = Path('artifact/opencode')
-          manifest = {'version': '2.4.3-pr66377', 'baseTag': 'v2.4.3',
-                      'baseCommit': '4e517ca4987fd57daffef1b47dd16c31c165b114',
+          manifest = {'version': '2.4.5-pr66377', 'baseTag': 'v2.4.5',
+                      'baseCommit': '891bb1ba27226896e237752663fa4d9e5067ed1d',
                       'fixPullRequest': 66377, 'fixHead': 'bee32f3607ea77d205fcba370ba6bd2f10956afc',
                       'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
                       'runId': os.environ['GITHUB_RUN_ID'],
@@ -91,11 +115,11 @@ jobs:
       - name: Upload verified build
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: opencode-linux-x64-2.4.3-pr66377
+          name: opencode-linux-x64-2.4.5-pr66377
           path: artifact
       - name: Upload diagnostic evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: opencode-2.4.3-evidence
+          name: opencode-2.4.5-evidence
           path: evidence
