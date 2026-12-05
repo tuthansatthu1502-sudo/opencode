@@ -660,7 +660,7 @@ describe("OpenAI Chat route", () => {
           model,
           messages: [
             Message.assistant([
-              Message.text("I created an icon."),
+              { type: "text", text: "I created an icon." },
               ToolCallPart.make({ id: "hosted", name: "image_generation", input: {}, providerExecuted: true }),
               ToolResultPart.make({
                 id: "hosted",
@@ -758,7 +758,7 @@ describe("OpenAI Chat route", () => {
           model,
           messages: [
             Message.assistant([
-              Message.text(" "),
+              { type: "text", text: " " },
               ToolResultPart.make({
                 id: "hosted",
                 name: "web_search",
