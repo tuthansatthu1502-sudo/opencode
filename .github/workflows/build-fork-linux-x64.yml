@@ -10,7 +10,7 @@ jobs:
     env:
       CI: "true"
     steps:
-      - name: Check out v2.4.6 plus the hosted-tool fix
+      - name: Check out v2.5.1 plus the hosted-tool fix
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
@@ -19,15 +19,15 @@ jobs:
         uses: ./.github/actions/setup-bun
         with:
           bun-version: 1.4.4
-      - name: Prove the official v2.4.6 source still fails hosted-tool replay
+      - name: Prove the official v2.5.1 source still fails hosted-tool replay
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p evidence
-          git fetch --no-tags --depth=1 https://github.com/anomalyco/opencode.git refs/tags/v2.4.6:refs/tags/v2.4.6
+          git fetch --no-tags --depth=1 https://github.com/anomalyco/opencode.git refs/tags/v2.5.1:refs/tags/v2.5.1
           cp packages/ai/src/protocols/openai-chat.ts "$RUNNER_TEMP/patched-openai-chat.ts"
           trap 'cp "$RUNNER_TEMP/patched-openai-chat.ts" packages/ai/src/protocols/openai-chat.ts' EXIT
-          git show v2.4.6:packages/ai/src/protocols/openai-chat.ts > packages/ai/src/protocols/openai-chat.ts
+          git show v2.5.1:packages/ai/src/protocols/openai-chat.ts > packages/ai/src/protocols/openai-chat.ts
           set +e
           (cd packages/ai && bun test test/provider/openai-chat.test.ts --timeout 30000 --test-name-pattern hosted) > evidence/official-regression.log 2>&1
           status=$?
@@ -47,12 +47,12 @@ jobs:
           python3 - <<'PY'
           import hashlib, json, os, subprocess, tarfile
           from pathlib import Path
-          root = Path(os.environ['RUNNER_TEMP']) / 'official-2.4.6'
+          root = Path(os.environ['RUNNER_TEMP']) / 'official-2.5.1'
           root.mkdir()
-          subprocess.run(['gh', 'release', 'download', 'v2.4.6', '--repo', 'anomalyco/opencode',
+          subprocess.run(['gh', 'release', 'download', 'v2.5.1', '--repo', 'anomalyco/opencode',
                           '--pattern', 'opencode-linux-arm64.tar.gz', '--dir', str(root)], check=True)
           archive = root / 'opencode-linux-arm64.tar.gz'
-          expected = '80cc40d5e38bdd55b70582cb640b94a2f66d336868d3683d1265304119df65b1'
+          expected = '6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372'
           assert hashlib.file_digest(archive.open('rb'), 'sha256').hexdigest() == expected
           with tarfile.open(archive) as source:
               source.extractall(root, filter='data')
@@ -62,7 +62,7 @@ jobs:
           data = json.loads(report.read_text())
           assert result.returncode != 0 and data['status'] == 'failed', data
           assert 'OpenAI Chat assistant messages only support' in data['error'], data
-          print('Confirmed: official v2.4.6 still fails hosted-tool Chat replay.')
+          print('Confirmed: official v2.5.1 still fails hosted-tool Chat replay.')
           PY
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -84,7 +84,7 @@ jobs:
           BUN_COMPILE_RELEASE: bun-v1.4.4
           OPENCODE_TARGET: linux-arm64
           OPENCODE_CHANNEL: latest
-          OPENCODE_VERSION: 2.4.6-pr66377
+          OPENCODE_VERSION: 2.5.1-pr66377
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
       - name: Verify the bundled catalog
@@ -101,8 +101,8 @@ jobs:
           from pathlib import Path
           import hashlib, json, os, subprocess
           binary = Path('artifact/opencode')
-          manifest = {'version': '2.4.6-pr66377', 'baseTag': 'v2.4.6',
-                      'baseCommit': subprocess.check_output(['git', 'rev-parse', 'v2.4.6^{commit}'], text=True).strip(),
+          manifest = {'version': '2.5.1-pr66377', 'baseTag': 'v2.5.1',
+                      'baseCommit': subprocess.check_output(['git', 'rev-parse', 'v2.5.1^{commit}'], text=True).strip(),
                       'fixPullRequest': 66377, 'portedFromCommit': 'c7234f2a5e15327e7c29665cfadb06390558bcc5',
                       'fixHeadObserved': '788cdc5f2997e322e6008844b91172d4a9949ae3',
                       'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
@@ -116,11 +116,11 @@ jobs:
       - name: Upload verified build
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: opencode-linux-arm64-2.4.6-pr66377
+          name: opencode-linux-arm64-2.5.1-pr66377
           path: artifact
       - name: Upload diagnostic evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: opencode-2.4.6-evidence
+          name: opencode-2.5.1-evidence
           path: evidence
