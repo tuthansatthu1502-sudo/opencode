@@ -4,7 +4,40 @@ on:
 permissions:
   contents: read
 jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        working-directory: packages/desktop
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - id: bindgen
+        name: Read wasm-bindgen version
+        working-directory: packages/desktop
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+      - name: Install wasm-bindgen-cli
+        working-directory: packages/desktop
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+      - name: Build Rune Web
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          OPENCODE_WEB_FAST: "0"
+        run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rune-web
+          path: ${{ runner.temp }}/web
   build:
+    needs: web
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     env:
@@ -77,6 +110,10 @@ jobs:
           bun run --cwd packages/core typecheck:tsc
       - name: Fetch bundled model catalog
         run: bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: rune-web
+          path: packages/desktop/target/web
       - name: Build Linux arm64
         working-directory: packages/cli
         run: bun run build
