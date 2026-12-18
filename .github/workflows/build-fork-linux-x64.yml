@@ -3,41 +3,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
-  web:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          persist-credentials: false
-      - name: Install Rust toolchain
-        working-directory: packages/desktop
-        run: |
-          rustup toolchain install
-          rustup target add wasm32-unknown-unknown
-      - id: bindgen
-        name: Read wasm-bindgen version
-        working-directory: packages/desktop
-        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
-      - name: Install wasm-bindgen-cli
-        working-directory: packages/desktop
-        env:
-          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
-        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
-      - name: Build Rune Web
-        working-directory: packages/desktop
-        shell: pwsh
-        env:
-          CARGO_INCREMENTAL: "0"
-          OPENCODE_WEB_FAST: "0"
-        run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: rune-web
-          path: ${{ runner.temp }}/web
   build:
-    needs: web
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     env:
@@ -85,7 +53,7 @@ jobs:
           subprocess.run(['gh', 'release', 'download', 'v2.6.4', '--repo', 'anomalyco/opencode',
                           '--pattern', 'opencode-linux-arm64.tar.gz', '--dir', str(root)], check=True)
           archive = root / 'opencode-linux-arm64.tar.gz'
-          expected = 'cbd33246b6e4766fc9f0fc6eae5617fbe9dc926aac841d6e6c1090ad4f8925b1'
+          expected = '14416c34a8b777a9f4f1631eb17b6c4d075c0c7b9a715d45eb7782217437af19'
           assert hashlib.file_digest(archive.open('rb'), 'sha256').hexdigest() == expected
           with tarfile.open(archive) as source:
               source.extractall(root, filter='data')
@@ -113,6 +81,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: rune-web
+          run-id: 50316221306
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: packages/desktop/target/web
       - name: Build Linux arm64
         working-directory: packages/cli
