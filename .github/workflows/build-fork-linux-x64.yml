@@ -1,0 +1,160 @@
+name: build-fork-linux-arm64
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        working-directory: packages/desktop
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - id: bindgen
+        name: Read wasm-bindgen version
+        working-directory: packages/desktop
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+      - name: Install wasm-bindgen-cli
+        working-directory: packages/desktop
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+      - name: Build Rune Web
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          OPENCODE_WEB_FAST: "0"
+        run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rune-web
+          path: ${{ runner.temp }}/web
+  build:
+    needs: web
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    env:
+      CI: "true"
+    steps:
+      - name: Check out v2.6.6 plus hosted-tool fix
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up Bun and install locked dependencies
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+      - name: Prove the official 2.6.6-pr66377 source still fails hosted-tool replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          git fetch --no-tags --depth=1 https://github.com/anomalyco/opencode.git bd15a6c20e7fc1af357e209f5627f184e644c40c
+          cp packages/ai/src/protocols/openai-chat.ts "$RUNNER_TEMP/patched-openai-chat.ts"
+          trap 'cp "$RUNNER_TEMP/patched-openai-chat.ts" packages/ai/src/protocols/openai-chat.ts' EXIT
+          git show FETCH_HEAD:packages/ai/src/protocols/openai-chat.ts > packages/ai/src/protocols/openai-chat.ts
+          set +e
+          (cd packages/ai && bun test test/provider/openai-chat.test.ts --timeout 30000 --test-name-pattern hosted) > evidence/official-regression.log 2>&1
+          status=$?
+          set -e
+          if [ "$status" -eq 0 ]; then
+            echo "Official source unexpectedly passes; reassess whether a patched build is necessary."
+            exit 1
+          fi
+          grep -F "OpenAI Chat assistant messages only support" evidence/official-regression.log
+          cp "$RUNNER_TEMP/patched-openai-chat.ts" packages/ai/src/protocols/openai-chat.ts
+          trap - EXIT
+      - name: Run Chat protocol regression tests
+        working-directory: packages/ai
+        run: bun test test/provider/openai-chat.test.ts --timeout 30000
+      - name: Run session replay and compaction tests
+        working-directory: packages/core
+        run: bun run script/test.ts test/session-runner-chat-replay.test.ts test/session-compaction.test.ts test/session-compaction-transport.test.ts
+      - name: Run canonical lint and type checks
+        run: bun run check
+      - name: Check affected packages using the CI TypeScript compiler
+        run: |
+          bun run --cwd packages/ai typecheck:tsc
+          bun run --cwd packages/core typecheck:tsc
+      - name: Fetch bundled model catalog
+        run: bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: rune-web
+          path: packages/desktop/target/web
+      - name: Build Linux arm64
+        working-directory: packages/cli
+        run: bun run build
+        env:
+          BUN_COMPILE_RELEASE: bun-v1.4.4
+          OPENCODE_TARGET: linux-arm64
+          OPENCODE_CHANNEL: latest
+          OPENCODE_VERSION: 2.6.6-pr66377
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+      - name: Verify the bundled catalog
+        run: bun packages/cli/script/catalog-smoke.ts packages/cli/dist/cli-linux-arm64/bin/opencode
+        env:
+          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+      - name: Verify built binary Chat replay and default compact end to end
+        run: python3 scripts/fork/chat-compact-smoke.py packages/cli/dist/cli-linux-arm64/bin/opencode evidence/binary-smoke.json
+      - name: Package verified binary and source manifest
+        run: |
+          mkdir -p artifact
+          cp packages/cli/dist/cli-linux-arm64/bin/opencode artifact/opencode
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json, os, subprocess
+          binary = Path('artifact/opencode')
+          manifest = {'version': '2.6.6-pr66377', 'baseTag': 'v2.6.6',
+                      'baseCommit': 'bd15a6c20e7fc1af357e209f5627f184e644c40c',
+                      'fixPullRequest': 66377, 'portedFromCommit': 'c7234f2a5e15327e7c29665cfadb06390558bcc5',
+                      'fixHeadObserved': '788cdc5f2997e322e6008844b91172d4a9949ae3',
+                      'sourceCommit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+                      'runId': os.environ['GITHUB_RUN_ID'],
+                      'sha256': hashlib.file_digest(binary.open('rb'), 'sha256').hexdigest()}
+          Path('artifact/opencode-build.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          PY
+          cp evidence/binary-smoke.json artifact/
+          cd artifact
+          sha256sum opencode opencode-build.json binary-smoke.json > SHA256SUMS.txt
+      - name: Upload verified build
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: opencode-linux-arm64-2.6.6-pr66377
+          path: artifact
+      - name: Upload diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: opencode-2.6.6-pr66377-evidence
+          path: evidence
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: opencode-linux-arm64-2.6.6-pr66377
+      - name: Publish verified fork build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --strict --check SHA256SUMS.txt
+          tar -czf opencode-linux-arm64.tar.gz opencode
+          sha256sum opencode-linux-arm64.tar.gz > opencode-linux-arm64.tar.gz.sha256
+          gh release create v2.6.6-pr66377 opencode-linux-arm64.tar.gz opencode-linux-arm64.tar.gz.sha256 opencode-build.json binary-smoke.json \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title 'OpenCode 2.6.6-pr66377 (Linux ARM64)' \
+            --notes 'Official v2.6.6 source plus OpenAI hosted-tool Chat replay patch #66377. Verified Chat replay, default compaction and continuation.'
