@@ -559,11 +559,33 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
   configuredField: string | undefined,
   requireReasoning: boolean,
   options: MessageLoweringOptions,
+  hostedHistory: OpenAIChatTextContent[],
 ) {
   const content: OpenAIChatTextContent[] = []
   const reasoning: ReasoningPart[] = []
   const toolCalls: OpenAIChatAssistantToolCall[] = []
   for (const part of message.content) {
+    // Replay hosted tools separately from the assistant's own text.
+    if (part.type === "tool-call" && part.providerExecuted) {
+      const input = ProviderShared.encodeJson(part.input === undefined ? {} : part.input)
+      hostedHistory.push({ type: "text", text: `\n\nProvider tool ${part.name} called with: ${input}\n\n` })
+      continue
+    }
+    if (part.type === "tool-result" && part.providerExecuted) {
+      const text =
+        part.result.type === "content"
+          ? part.result.value
+              .map((item) => (item.type === "text" ? item.text : `[File: ${item.name ?? item.mime}]`))
+              .join("\n")
+          : ProviderShared.toolResultText(part)
+      const outcome = part.result.type === "error" ? "failed" : "returned"
+      hostedHistory.push({
+        type: "text",
+        text: `\n\nProvider tool ${part.name} ${outcome}:\n${text}\n\n`,
+        cache_control: options.cacheControl?.(part.cache),
+      })
+      continue
+    }
     if (!ProviderShared.supportsContent(part, ["text", "reasoning", "tool-call"]))
       return yield* ProviderShared.unsupportedContent("OpenAI Chat", "assistant", ["text", "reasoning", "tool-call"])
     if (part.type === "text") {
@@ -579,6 +601,14 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
       continue
     }
   }
+  if (
+    hostedHistory.length > 0 &&
+    reasoning.length === 0 &&
+    toolCalls.length === 0 &&
+    content.every((part) => part.text.trim() === "")
+  )
+    return
+
   const text = reasoning.map((part) => part.text).join("")
   const details = reasoningDetails(reasoning, options.metadataKey)
   const observedField = reasoning
@@ -660,17 +690,6 @@ const toolMessage = (toolCallID: string, text: string, cacheControl: OpenAIChatC
   content: cacheControl === undefined ? text : [{ type: "text" as const, text, cache_control: cacheControl }],
 })
 
-const lowerMessage = Effect.fnUntraced(function* (
-  message: UserMessage | AssistantMessage,
-  reasoningField: string | undefined,
-  requireReasoning: boolean,
-  options: MessageLoweringOptions,
-) {
-  if (message.role === "user") return [yield* lowerUserMessage(message, options)]
-  const lowered = yield* lowerAssistantMessage(message, reasoningField, requireReasoning, options)
-  return [options.assistant?.(message, lowered) ?? lowered]
-})
-
 const lowerMessages = Effect.fnUntraced(function* (
   request: LLMRequest,
   options: Omit<MessageLoweringOptions, "metadataKey">,
@@ -749,7 +768,19 @@ const lowerMessages = Effect.fnUntraced(function* (
     bridgeTools()
     messages.push(...pendingSystemUpdates.splice(0))
   }
+  const hostedHistory: OpenAIChatTextContent[] = []
+  const flushHostedHistory = () => {
+    if (hostedHistory.length === 0) return
+    bridgeTools()
+    pushUser({
+      role: "user",
+      content: [{ type: "text", text: "Historical provider tool data (recorded output):" }, ...hostedHistory.splice(0)],
+    })
+  }
   for (const message of request.messages) {
+    // Ordinary calls must be followed immediately by all their tool responses.
+    const replayHostedHistory = message.role !== "tool" && pendingToolCalls.size === 0 && hostedHistory.length > 0
+    if (replayHostedHistory) flushHostedHistory()
     if (message.role !== "tool" && message.role !== "system") {
       pendingToolCalls.clear()
       flushSystemUpdates()
@@ -789,7 +820,8 @@ const lowerMessages = Effect.fnUntraced(function* (
         })
         continue
       }
-      const previous = messages.at(-1)
+      // Keep the instruction separate when the previous user message is recorded tool output.
+      const previous = replayHostedHistory ? undefined : messages.at(-1)
       if (previous?.role === "user" && typeof previous.content === "string")
         messages[messages.length - 1] = cacheControl
           ? {
@@ -834,11 +866,17 @@ const lowerMessages = Effect.fnUntraced(function* (
     flushAttachments()
     if (message.role === "assistant") {
       for (const part of message.content) {
-        if (part.type === "tool-call") pendingToolCalls.add(part.id)
+        if (part.type === "tool-call" && !part.providerExecuted) pendingToolCalls.add(part.id)
       }
     }
-    for (const lowered of yield* lowerMessage(message, reasoningField, requireReasoning, lowering)) pushUser(lowered)
+    if (message.role === "user") {
+      pushUser(yield* lowerUserMessage(message, lowering))
+      continue
+    }
+    const lowered = yield* lowerAssistantMessage(message, reasoningField, requireReasoning, lowering, hostedHistory)
+    if (lowered) messages.push(lowering.assistant?.(message, lowered) ?? lowered)
   }
+  flushHostedHistory()
   flushSystemUpdates()
   flushAttachments()
   return messages
@@ -847,14 +885,13 @@ const lowerMessages = Effect.fnUntraced(function* (
 // Anthropic via LiteLLM and Amazon Bedrock require `tools` to be present
 // whenever the conversation history contains tool calls/results. Send an
 // explicit empty array when we have history but no active tools.
-const hasToolHistory = (messages: ReadonlyArray<LLMRequest["messages"][number]>) => {
+const hasToolHistory = (messages: readonly OpenAIChatMessage[]) => {
   for (const message of messages) {
     if (message.role === "tool") return true
-    if (message.role === "assistant" && message.content.some((part) => part.type === "tool-call")) return true
+    if (message.role === "assistant" && message.tool_calls?.length) return true
   }
   return false
 }
-
 // Fallback `max_tokens` vs `max_completion_tokens` from provider/baseURL when
 // explicit `compatibility.maxTokensField` is not set (for custom or compatible
 // routes; built-in providers set `compatibility.maxTokensField` directly).
@@ -986,16 +1023,16 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
   const supportsStrictMode = request.model.capabilities?.tools?.strict ?? detectSupportsStrictMode(provider, baseURL)
   const zaiToolStream =
     request.model.compatibility?.zaiToolStream ?? detectZaiToolStream(provider, baseURL, request.model.id)
-  const hasHistory = hasToolHistory(request.messages)
   const hasActiveTools = definitions.length > 0
   const custom = OpenAIFreeform.tools(request)
   const lowering = { ...options, cacheControl: options.cacheControl ?? declaredCacheControl(request), custom }
+  const messages = yield* lowerMessages(request, lowering)
   return {
     model: request.model.id,
-    messages: yield* lowerMessages(request, lowering),
+    messages,
     tools:
       definitions.length === 0
-        ? hasHistory
+        ? hasToolHistory(messages)
           ? []
           : undefined
         : definitions.map((tool) => lowerTool(tool, lowering, supportsStrictMode, custom.get(tool.name))),
