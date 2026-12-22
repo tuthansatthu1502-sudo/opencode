@@ -744,9 +744,9 @@ describe("OpenAI Chat route", () => {
             { type: "text", text: "Historical provider tool data (recorded output):" },
             { type: "text", text: expect.stringContaining("web_search called") },
             { type: "text", text: expect.stringContaining("An older result") },
+            { type: "text", text: "Continue" },
           ],
         },
-        { role: "user", content: "Continue" },
       ])
     }),
   )
