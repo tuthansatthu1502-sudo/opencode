@@ -1,4 +1,4 @@
-name: Check official 2.6.7
+name: Check official 2.7.0
 on: workflow_dispatch
 permissions:
   contents: read
@@ -12,8 +12,8 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/fork
       - run: |
-          curl -fsSL --retry 2 https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-arm64.tar.gz -o app.tar.gz
-          echo '0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184  app.tar.gz' | sha256sum -c
+          curl -fsSL --retry 2 https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-arm64.tar.gz -o app.tar.gz
+          echo '15ed34ebf68256a86b808ccbd99d32e9ab654186487c06d8199acb662edb498a  app.tar.gz' | sha256sum -c
           tar xzf app.tar.gz opencode
           ./opencode --version
       - name: Chat and compact
